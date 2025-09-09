@@ -11,6 +11,8 @@ Widget::Widget(QWidget *parent) :
     // 初始化界面
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     
+    // 启用鼠标跟踪以便悬停时更新指针
+    this->setMouseTracking(true);
     mainLayout->setContentsMargins(0, 0, 0, 0); // 移除主布局的外边距
     mainLayout->setSpacing(0); // 移除布局内控件间的间距
     
@@ -20,6 +22,9 @@ Widget::Widget(QWidget *parent) :
     lb_main->setAlignment(Qt::AlignCenter);
     lb_main->setFrameShape(QFrame::NoFrame); // 移除边框
     lb_main->setMinimumSize(10, 10);
+    lb_main->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored); // 跟随窗口自由缩放
+    lb_main->setMouseTracking(true);
+    lb_main->setAttribute(Qt::WA_TransparentForMouseEvents); // 让父窗口接管边缘/角落命中与拖拽
     //lb_main->setFrameShape(QFrame::Box);
     
     // 文本显示区域
@@ -29,6 +34,8 @@ Widget::Widget(QWidget *parent) :
     txtEdit_main->setReadOnly(true);
     txtEdit_main->setFocusPolicy(Qt::NoFocus);
     txtEdit_main->setAttribute(Qt::WA_TransparentForMouseEvents); // 鼠标事件可穿透
+    txtEdit_main->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    txtEdit_main->setMouseTracking(true);
     
     mainLayout->addWidget(lb_main);
     mainLayout->addWidget(txtEdit_main);
@@ -178,15 +185,6 @@ uint8_t Widget::key_to_USB(int key, int Vkey) // QT键值转USB键值
     return 0;
 }
 
-uint8_t Widget::allowAutoRepeat(uint8_t keyValue) // 是否允许自动重复触发
-{
-    const uint8_t allowAutoRepeatList[] = {kv_left, kv_right, kv_up, kv_down}; // 允许自动重发触发列表
-    for(int i = 0; i < sizeof(allowAutoRepeatList); i++){
-        if(keyValue == allowAutoRepeatList[i]) return 1;
-    }
-    return 0;
-}
-
 void Widget::keyHandle(uint8_t keyValue) // 按键处理
 {
     //printf("0x%02X  %d  %d\n", func, keyValue, ifPress);
@@ -230,9 +228,8 @@ void Widget::keyHandle(uint8_t keyValue) // 按键处理
         break;
     case kv_up:
     case kv_down: // 缩放
-        keyValue = (keyValue == kv_up ? kv_wheel_down : kv_wheel_up); // 向上为正
-//        dir = (keyValue == kv_up ? 1 : -1); // 向上为正
-//        break;
+        dir = (keyValue == kv_up ? 1 : -1); // 向上为正
+        break;
     case kv_wheel_down:
     case kv_wheel_up: // 不透明度/缩放
         dir = (keyValue == kv_wheel_up ? 1 : -1); // 向上为正
@@ -274,12 +271,11 @@ void Widget::keyPressEvent(QKeyEvent *event) // 按键按下
         func = 0;
         return; // 舍弃键值直接返回
     }
+    if(event->isAutoRepeat()) return;//若为自动重复触发或正在发送数据则返回
+    int key1 = event->key();//读取第一种键值
+    int key2 = event->nativeVirtualKey();//读取第二种键值
     
-    int key1 = event->key(); // 读取第一种键值
-    int key2 = event->nativeVirtualKey(); // 读取第二种键值
     uint8_t keyValue = key_to_USB(key1, key2); // 映射到USB键值
-    
-    if(event->isAutoRepeat() && !allowAutoRepeat(keyValue)) return; // 若为不允许的自动重发触发则返回
     
     if(keyValue >= 249 && keyValue <= 252) func |= 0x01 << (keyValue - 249);
     else keyHandle(keyValue);
@@ -287,11 +283,11 @@ void Widget::keyPressEvent(QKeyEvent *event) // 按键按下
 
 void Widget::keyReleaseEvent(QKeyEvent *event) // 按键抬起
 {
-    int key1 = event->key(); // 读取第一种键值
-    int key2 = event->nativeVirtualKey(); // 读取第二种键值
-    uint8_t keyValue = key_to_USB(key1, key2); // 映射到USB键值
+    if(event->isAutoRepeat()) return;//若为自动重复触发或正在发送数据则返回
+    int key1 = event->key();//读取第一种键值
+    int key2 = event->nativeVirtualKey();//读取第二种键值
     
-    if(event->isAutoRepeat() && !allowAutoRepeat(keyValue)) return; // 若为不允许的自动重发触发则返回
+    uint8_t keyValue = key_to_USB(key1, key2);//映射到USB键值
     
     if(keyValue >= 249 && keyValue <= 252) func &= ~(0x01 << (keyValue - 249));
 }
@@ -403,6 +399,8 @@ void Widget::setWinOpacity(uint8_t mode, int value) // 设置窗口不透明度
 
 void Widget::imageUpdate()
 {
+    if(mainImage.isNull()) return;
+    
     // 计算缩放后的尺寸
     QSize scaledSize = mainImage.size() * imgScale / 100;
     
@@ -439,5 +437,3 @@ void Widget::windowAdjust(int frame)
 //        resize(screenSize * 0.8);  // 如果太大，缩放到屏幕的80%
 //    }
 }
-
-

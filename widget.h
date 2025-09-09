@@ -98,7 +98,7 @@ public:
     explicit Widget(QWidget *parent = 0);
     ~Widget();
     
-    QString Title = "PinBrd", title = "pinBrd", Version = "V0.6.1"; // 标题名称和版本
+    QString Title = "PinBrd", title = "pinBrd", Version = "V0.6.0"; // 标题名称和版本
     QString HelpStr = "键鼠操作:\n"
                         "Ctrl+H		Help	帮助\n"
                         "B		Border	边框\n"
@@ -134,7 +134,6 @@ private:
     void setTop(uint8_t top); // 是否置顶
     void setTitleBarVisible(uint8_t title); // 控制标题栏显示
     uint8_t key_to_USB(int key, int Vkey); // QT键值转USB键值
-    uint8_t allowAutoRepeat(uint8_t keyValue); // 是否允许自动重复触发
     
     void clipboardPaste(); // 从剪贴板粘贴内容
     
@@ -154,7 +153,20 @@ protected:
         func = 0; // 测试代码!!!
         if(event->button() == Qt::LeftButton) { // 左键
             keyHandle(kv_mouse_l); // 按键处理
-            m_dragPos = event->globalPos() - frameGeometry().topLeft(); // 拖动处理
+            m_resizeRegion = hitTestResizeRegion(event->pos());
+            m_pressPosGlobal = event->globalPos();
+            m_pressGeometry = geometry();
+            m_pressFrameGeometry = frameGeometry();
+            // 记录指针到边缘的偏移，确保拖动时鼠标保持在边缘处
+            m_offsetLeft = m_pressPosGlobal.x() - m_pressFrameGeometry.x();
+            m_offsetTop = m_pressPosGlobal.y() - m_pressFrameGeometry.y();
+            if(m_resizeRegion == 0){
+                m_dragPos = event->globalPos() - frameGeometry().topLeft(); // 拖动窗口
+                setCursor(Qt::ClosedHandCursor);
+            }
+            else{
+                setCursor(cursorForResizeRegion(m_resizeRegion));
+            }
             event->accept();
         }
         if(event->button() == Qt::MiddleButton) { // 中键
@@ -168,6 +180,9 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override {
         func = 0; // 测试代码!!!
         if(event->button() == Qt::LeftButton) { // 左键
+            m_resizeRegion = 0;
+            // 根据当前位置恢复合适的指针样式
+            updateCursorForPos(mapFromGlobal(QCursor::pos()));
             event->accept();
         }
         if(event->button() == Qt::MiddleButton) { // 中键
@@ -179,11 +194,109 @@ protected:
         }
     }
     void mouseMoveEvent(QMouseEvent *event) override {
-        if(event->buttons() & Qt::LeftButton) {
-            move(event->globalPos() - m_dragPos); // 拖动处理
-            event->accept();
+        if(!(event->buttons() & Qt::LeftButton)){
+            // 更新光标形状
+            updateCursorForPos(event->pos());
+            return;
         }
+        if(m_resizeRegion != 0){
+            // 调整大小
+            const QPoint delta = event->globalPos() - m_pressPosGlobal;
+            // 使用屏幕坐标基于 frameGeometry 计算，保证鼠标保持在当前拖动边缘
+            QRectF newFrame = QRectF(m_pressFrameGeometry);
+            // 拖动中保持对应的双箭头光标
+            setCursor(cursorForResizeRegion(m_resizeRegion));
+            const int minW = minimumWidth() > 0 ? minimumWidth() : 50;
+            const int minH = minimumHeight() > 0 ? minimumHeight() : 50;
+            if(m_resizeRegion & 0x1){ // 左
+                qreal leftX = event->globalPos().x() - m_offsetLeft;
+                qreal rightX = newFrame.right();
+                qreal newW = rightX - leftX + 1.0;
+                if(newW >= minW){ newFrame.setLeft(leftX); }
+            }
+            if(m_resizeRegion & 0x2){ // 右
+                qreal newW = m_pressFrameGeometry.width() + delta.x();
+                if(newW >= minW) newFrame.setWidth(newW);
+            }
+            if(m_resizeRegion & 0x4){ // 上
+                qreal topY = event->globalPos().y() - m_offsetTop;
+                qreal bottomY = newFrame.bottom();
+                qreal newH = bottomY - topY + 1.0;
+                if(newH >= minH){ newFrame.setTop(topY); }
+            }
+            if(m_resizeRegion & 0x8){ // 下
+                qreal newH = m_pressFrameGeometry.height() + delta.y();
+                if(newH >= minH) newFrame.setHeight(newH);
+            }
+            // 角拖动: 保持图片比例
+            bool hasH = (m_resizeRegion & (0x1 | 0x2));
+            bool hasV = (m_resizeRegion & (0x4 | 0x8));
+            if(hasH && hasV){
+                double aspect = 0.0;
+                if(!mainImage.isNull() && mainImage.height() > 0){
+                    aspect = (double)mainImage.width() / (double)mainImage.height();
+                } else if(m_pressFrameGeometry.height() > 0){
+                    aspect = (double)m_pressFrameGeometry.width() / (double)m_pressFrameGeometry.height();
+                }
+                if(aspect > 0.0){
+                    if(std::abs(delta.x()) >= std::abs(delta.y())){
+                        qreal targetW = MAX((int)minW, (int)newFrame.width());
+                        qreal targetH = targetW / aspect;
+                        targetH = MAX((int)minH, (int)targetH);
+                        if(m_resizeRegion & 0x4){
+                            qreal newTop = newFrame.bottom() - targetH + 1.0;
+                            newFrame.setTop(newTop);
+                            newFrame.setHeight(targetH);
+                        } else {
+                            newFrame.setHeight(targetH);
+                        }
+                    } else {
+                        qreal targetH = MAX((int)minH, (int)newFrame.height());
+                        qreal targetW = targetH * aspect;
+                        targetW = MAX((int)minW, (int)targetW);
+                        if(m_resizeRegion & 0x1){
+                            qreal newLeft = newFrame.right() - targetW + 1.0;
+                            newFrame.setLeft(newLeft);
+                            newFrame.setWidth(targetW);
+                        } else {
+                            newFrame.setWidth(targetW);
+                        }
+                    }
+                }
+            }
+            // Frame 到 客户区：对顶层窗口 setGeometry 接受屏幕坐标即可
+            setGeometry(newFrame.toRect());
+            if(displayCs == DISPLAY_IMG && !mainImage.isNull()){
+                // 角拖动时更新图像缩放
+                if(hasH && hasV){
+                    const int targetW = MAX(1, newFrame.width());
+                    const int targetH = MAX(1, newFrame.height());
+                    const QSize imgSz = mainImage.size();
+                    if(imgSz.width() > 0 && imgSz.height() > 0){
+                        double rw = (double)targetW / (double)imgSz.width();
+                        double rh = (double)targetH / (double)imgSz.height();
+                        double r = MIN(rw, rh);
+                        int newScale = (int)(r * 100.0 + 0.5);
+                        newScale = LIMIT(newScale, 10, 500);
+                        setImgScale(MODE_SET, newScale);
+                    }
+                }
+            }
+            event->accept();
+            return;
+        }
+        // 拖动窗口
+        move(event->globalPos() - m_dragPos);
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
     }
+    // void mouseDoubleClickEvent(QMouseEvent *event) override {
+    //     if(event->button() == Qt::LeftButton){
+    //         if(isMaximized()) showNormal();
+    //         else showMaximized();
+    //         event->accept();
+    //     }
+    // }
     void wheelEvent(QWheelEvent *event) override {
         // 获取滚轮滚动方向和距离(像素或角度)
         QPoint angleDelta = event->angleDelta();  // 滚轮角度变化(一格)
@@ -199,9 +312,76 @@ protected:
         }
         event->accept();  // 标记事件已处理
     }
+    void leaveEvent(QEvent *event) override {
+        Q_UNUSED(event);
+        unsetCursor();
+    }
 private:
     Ui::Widget *ui;
     QPoint m_dragPos;
+    QRect m_pressFrameGeometry;
+    int m_offsetLeft = 0;
+    int m_offsetTop = 0;
+    // 调整大小支持
+    int hitTestResizeRegion(const QPoint &pos) const {
+        if(!(windowFlags() & Qt::FramelessWindowHint)) return 0; // 仅无边框时启用
+        const int m = 14; // 热区宽度
+        const QRect r = rect();
+        bool left;
+        if (pos.x() <= r.left() + m) {
+            left = true;
+        } else {
+            left = false;
+        }
+        bool right;
+        if (pos.x() >= r.right() - m) {
+            right = true;
+        } else {
+            right = false;
+        }
+        bool top;
+        if (pos.y() <= r.top() + m) {
+            top = true;
+        } else {
+            top = false;
+        }
+        bool bottom;
+        if (pos.y() >= r.bottom() - m) {
+            bottom = true;
+        } else {
+            bottom = false;
+        }
+        int region = 0;
+        if(left && top) region = 0x1 | 0x4; // 左上
+        else if(right && top) region = 0x2 | 0x4; // 右上
+        else if(left && bottom) region = 0x1 | 0x8; // 左下
+        else if(right && bottom) region = 0x2 | 0x8; // 右下
+        return region;
+    }
+    Qt::CursorShape cursorForResizeRegion(int region) const {
+        // 角落优先判断
+        if( (region & 0x1) && (region & 0x4) ) return Qt::SizeFDiagCursor; // 左上
+        if( (region & 0x2) && (region & 0x8) ) return Qt::SizeFDiagCursor; // 右下
+        if( (region & 0x2) && (region & 0x4) ) return Qt::SizeBDiagCursor; // 右上
+        if( (region & 0x1) && (region & 0x8) ) return Qt::SizeBDiagCursor; // 左下
+        if( region & (0x1 | 0x2) ) return Qt::SizeHorCursor; // 左右
+        if( region & (0x4 | 0x8) ) return Qt::SizeVerCursor; // 上下
+        return Qt::ArrowCursor;
+    }
+    void updateCursorForPos(const QPoint &pos){
+        int region = hitTestResizeRegion(pos);
+        if(region == 0){
+            setCursor(Qt::OpenHandCursor);
+            return;
+        }
+        if((region & 0x1) && (region & 0x4)) setCursor(Qt::SizeFDiagCursor); // 左上
+        else if((region & 0x2) && (region & 0x8)) setCursor(Qt::SizeFDiagCursor); // 右下
+        else if((region & 0x2) && (region & 0x4)) setCursor(Qt::SizeBDiagCursor); // 右上
+        else if((region & 0x1) && (region & 0x8)) setCursor(Qt::SizeBDiagCursor); // 左下
+    }
+    int m_resizeRegion = 0; // 0=无, 位1=左 位2=右 位4=上 位8=下
+    QPoint m_pressPosGlobal;
+    QRect m_pressGeometry;
 };
 
 #endif // WIDGET_H
