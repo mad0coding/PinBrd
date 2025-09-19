@@ -19,6 +19,7 @@
 #include <QFileInfo>
 #include <QScrollBar>
 #include <QMessageBox>
+#include <cmath>
 
 
 
@@ -202,68 +203,86 @@ protected:
         if(m_resizeRegion != 0){
             // 调整大小
             const QPoint delta = event->globalPos() - m_pressPosGlobal;
-            // 使用屏幕坐标基于 frameGeometry 计算，保证鼠标保持在当前拖动边缘
-            QRectF newFrame = QRectF(m_pressFrameGeometry);
             // 拖动中保持对应的双箭头光标
             setCursor(cursorForResizeRegion(m_resizeRegion));
             const int minW = minimumWidth() > 0 ? minimumWidth() : 50;
             const int minH = minimumHeight() > 0 ? minimumHeight() : 50;
-            if(m_resizeRegion & 0x1){ // 左
-                qreal leftX = event->globalPos().x() - m_offsetLeft;
-                qreal rightX = newFrame.right();
-                qreal newW = rightX - leftX + 1.0;
-                if(newW >= minW){ newFrame.setLeft(leftX); }
-            }
-            if(m_resizeRegion & 0x2){ // 右
-                qreal newW = m_pressFrameGeometry.width() + delta.x();
-                if(newW >= minW) newFrame.setWidth(newW);
-            }
-            if(m_resizeRegion & 0x4){ // 上
-                qreal topY = event->globalPos().y() - m_offsetTop;
-                qreal bottomY = newFrame.bottom();
-                qreal newH = bottomY - topY + 1.0;
-                if(newH >= minH){ newFrame.setTop(topY); }
-            }
-            if(m_resizeRegion & 0x8){ // 下
-                qreal newH = m_pressFrameGeometry.height() + delta.y();
-                if(newH >= minH) newFrame.setHeight(newH);
-            }
-            // 角拖动: 保持图片比例
-            bool hasH = (m_resizeRegion & (0x1 | 0x2));
-            bool hasV = (m_resizeRegion & (0x4 | 0x8));
+
+            const bool hasH = (m_resizeRegion & (0x1 | 0x2));
+            const bool hasV = (m_resizeRegion & (0x4 | 0x8));
+
+            QRectF newFrame = QRectF(m_pressFrameGeometry);
+
             if(hasH && hasV){
-                double aspect = 0.0;
-                if(!mainImage.isNull() && mainImage.height() > 0){
-                    aspect = (double)mainImage.width() / (double)mainImage.height();
-                } else if(m_pressFrameGeometry.height() > 0){
-                    aspect = (double)m_pressFrameGeometry.width() / (double)m_pressFrameGeometry.height();
+                //沿图片真实对角线方向投影，等比缩放
+                const int signX = (m_resizeRegion & 0x1) ? -1 : 1; // 左=-1 右=+1
+                const int signY = (m_resizeRegion & 0x4) ? -1 : 1; // 上=-1 下=+1
+
+                // 使用客户区作为真实对角
+                const double basePicW = (double)m_pressGeometry.width();
+                const double basePicH = (double)m_pressGeometry.height();
+                const double dx = (double)delta.x();
+                const double dy = (double)delta.y();
+
+                // 对角方向向量 d = (±basePicW, ±basePicH)
+                const double diagX = signX * basePicW;
+                const double diagY = signY * basePicH;
+                const double diagLenSq = diagX * diagX + diagY * diagY;
+
+                double k = 1.0;
+                if(diagLenSq > 0.0){
+                    // k = 1 + (delta · d) / |d|^2
+                    const double dot = dx * diagX + dy * diagY;
+                    k = 1.0 + (dot / diagLenSq);
                 }
-                if(aspect > 0.0){
-                    if(std::abs(delta.x()) >= std::abs(delta.y())){
-                        qreal targetW = MAX((int)minW, (int)newFrame.width());
-                        qreal targetH = targetW / aspect;
-                        targetH = MAX((int)minH, (int)targetH);
-                        if(m_resizeRegion & 0x4){
-                            qreal newTop = newFrame.bottom() - targetH + 1.0;
-                            newFrame.setTop(newTop);
-                            newFrame.setHeight(targetH);
-                        } else {
-                            newFrame.setHeight(targetH);
-                        }
-                    } else {
-                        qreal targetH = MAX((int)minH, (int)newFrame.height());
-                        qreal targetW = targetH * aspect;
-                        targetW = MAX((int)minW, (int)targetW);
-                        if(m_resizeRegion & 0x1){
-                            qreal newLeft = newFrame.right() - targetW + 1.0;
-                            newFrame.setLeft(newLeft);
-                            newFrame.setWidth(targetW);
-                        } else {
-                            newFrame.setWidth(targetW);
-                        }
-                    }
+
+                // 以 frame 的初始宽高按同一比例缩放，保持锚点
+                double targetW = (double)m_pressFrameGeometry.width() * k;
+                double targetH = (double)m_pressFrameGeometry.height() * k;
+                // 保护避免负或过小
+                targetW = MAX(minW, (int)(targetW + 0.5));
+                targetH = MAX(minH, (int)(targetH + 0.5));
+
+                if(m_resizeRegion & 0x1){ // 从左侧缩放，右边为锚点
+                    qreal newLeft = m_pressFrameGeometry.right() - targetW + 1.0;
+                    newFrame.setLeft(newLeft);
+                    newFrame.setWidth(targetW);
+                } else { // 从右侧缩放，左边为锚点
+                    newFrame.setLeft(m_pressFrameGeometry.left());
+                    newFrame.setWidth(targetW);
+                }
+                if(m_resizeRegion & 0x4){ // 从上侧缩放，底边为锚点
+                    qreal newTop = m_pressFrameGeometry.bottom() - targetH + 1.0;
+                    newFrame.setTop(newTop);
+                    newFrame.setHeight(targetH);
+                } else { // 从下侧缩放，顶边为锚点
+                    newFrame.setTop(m_pressFrameGeometry.top());
+                    newFrame.setHeight(targetH);
+                }
+            } else {
+                // 单边拖动
+                if(m_resizeRegion & 0x1){ // 左
+                    qreal leftX = event->globalPos().x() - m_offsetLeft;
+                    qreal rightX = newFrame.right();
+                    qreal newW = rightX - leftX + 1.0;
+                    if(newW >= minW){ newFrame.setLeft(leftX); }
+                }
+                if(m_resizeRegion & 0x2){ // 右
+                    qreal newW = m_pressFrameGeometry.width() + delta.x();
+                    if(newW >= minW) newFrame.setWidth(newW);
+                }
+                if(m_resizeRegion & 0x4){ // 上
+                    qreal topY = event->globalPos().y() - m_offsetTop;
+                    qreal bottomY = newFrame.bottom();
+                    qreal newH = bottomY - topY + 1.0;
+                    if(newH >= minH){ newFrame.setTop(topY); }
+                }
+                if(m_resizeRegion & 0x8){ // 下
+                    qreal newH = m_pressFrameGeometry.height() + delta.y();
+                    if(newH >= minH) newFrame.setHeight(newH);
                 }
             }
+
             // Frame 到 客户区：对顶层窗口 setGeometry 接受屏幕坐标即可
             setGeometry(newFrame.toRect());
             if(displayCs == DISPLAY_IMG && !mainImage.isNull()){
@@ -385,13 +404,3 @@ private:
 };
 
 #endif // WIDGET_H
-
-
-
-
-
-
-
-
-
-
